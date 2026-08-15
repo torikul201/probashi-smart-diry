@@ -1,0 +1,6 @@
+{
+  "name": "Probashi Smart Diary",
+  "description": "A complete offline-first smart diary for expatriate workers featuring income, expense, remittance tracking, document vault, work hours calculator, savings goals, reports, notes, to-dos, app lock, and backup/restore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
