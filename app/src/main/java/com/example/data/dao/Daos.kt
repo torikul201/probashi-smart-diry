@@ -230,3 +230,22 @@ interface MessSettingsDao {
     suspend fun deleteAll()
 }
 
+@Dao
+interface DebtDao {
+    @Query("SELECT * FROM debts ORDER BY isSettled ASC, id DESC")
+    fun getAllDebts(): Flow<List<DebtEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDebt(debt: DebtEntity): Long
+
+    @Update
+    suspend fun updateDebt(debt: DebtEntity)
+
+    @Query("DELETE FROM debts WHERE id = :id")
+    suspend fun deleteDebtById(id: Long)
+
+    @Query("DELETE FROM debts")
+    suspend fun deleteAll()
+}
+
+

@@ -61,6 +61,7 @@ fun BackupRestoreScreen(
     val savings by viewModel.savingsGoals.collectAsStateWithLifecycle()
     val notes by viewModel.notes.collectAsStateWithLifecycle()
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
+    val debts by viewModel.debts.collectAsStateWithLifecycle()
     val messMembers by viewModel.messMembers.collectAsStateWithLifecycle()
     val messBazaar by viewModel.messBazaar.collectAsStateWithLifecycle()
     val profile by viewModel.userProfile.collectAsStateWithLifecycle()
@@ -249,7 +250,7 @@ fun BackupRestoreScreen(
                             ) {
                                 val totalRecords = salaries.size + expenses.size + documents.size +
                                         remittances.size + workLogs.size + savings.size +
-                                        notes.size + tasks.size + messBazaar.size
+                                        notes.size + tasks.size + messBazaar.size + debts.size
                                 Text(
                                     text = "$totalRecords টি এন্ট্রি",
                                     color = StatusBlue,
@@ -781,6 +782,7 @@ fun BackupRestoreScreen(
                             PreviewItemRow("মেস সদস্য (Members)", "${preview.messMemberCount} জন", TextSecondary)
                             PreviewItemRow("কাজের হিসাব (Work Logs)", "${preview.workLogCount} টি", StatusBlue)
                             PreviewItemRow("সঞ্চয় লক্ষ্য (Savings)", "${preview.savingsGoalCount} টি", EmeraldGlow)
+                            PreviewItemRow("ধার-দেনা হিসাব (Debts & Loans)", "${preview.debtCount} টি", TealAccent)
                             PreviewItemRow("নোট ও টাস্ক (Notes & Tasks)", "${preview.noteCount + preview.taskCount} টি", TextPrimary)
                         }
                     }

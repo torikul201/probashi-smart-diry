@@ -21,9 +21,10 @@ import com.example.data.model.*
         AppSettingsEntity::class,
         MessMemberEntity::class,
         MessBazaarEntity::class,
-        MessSettingsEntity::class
+        MessSettingsEntity::class,
+        DebtEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class ProbashiDatabase : RoomDatabase() {
@@ -40,6 +41,7 @@ abstract class ProbashiDatabase : RoomDatabase() {
     abstract fun messMemberDao(): MessMemberDao
     abstract fun messBazaarDao(): MessBazaarDao
     abstract fun messSettingsDao(): MessSettingsDao
+    abstract fun debtDao(): DebtDao
 
     companion object {
         @Volatile

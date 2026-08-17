@@ -1,11 +1,14 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -21,15 +24,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.MessBazaarEntity
 import com.example.data.model.MessMemberEntity
 import com.example.ui.localization.Strings
+import com.example.service.ReportExportService
 import com.example.ui.viewmodel.AppViewModel
 import com.example.ui.viewmodel.MemberBalance
 import com.example.ui.viewmodel.SettlementTransfer
@@ -37,13 +43,13 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 val avatarColors = listOf(
+    Color(0xFF00B786), // Emerald
     Color(0xFF0D9488), // Teal
     Color(0xFFD97706), // Amber
-    Color(0xFFE11D48), // Rose
-    Color(0xFF7C3AED), // Purple
-    Color(0xFF2563EB), // Blue
-    Color(0xFF059669), // Emerald
-    Color(0xFFEA580C)  // Orange
+    Color(0xFF3B82F6), // Blue
+    Color(0xFF8B5CF6), // Purple
+    Color(0xFFEC4899), // Pink
+    Color(0xFFF97316)  // Orange
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -53,6 +59,7 @@ fun RoomMessScreen(
     modifier: Modifier = Modifier,
     onNavigateToProfile: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val language by viewModel.currentLanguage.collectAsState()
     val members by viewModel.messMembers.collectAsState()
     val bazaarList by viewModel.messBazaar.collectAsState()
@@ -69,39 +76,78 @@ fun RoomMessScreen(
     val memberBalances by viewModel.memberBalances.collectAsState()
     val settlements by viewModel.settlements.collectAsState()
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0: সদস্যের তালিকা, 1: হিসাব নিকাশ, 2: সদস্য পরিচালনা
+    var selectedTab by remember { mutableIntStateOf(0) } // 0: সদস্য হিসাব, 1: লেনদেন হিস্ট্রি, 2: নিষ্পত্তি (Settlement), 3: সদস্য পরিচালনা
     var showAddBazaarDialog by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
     var showRentDialog by remember { mutableStateOf(false) }
     var selectedMemberForBazaar by remember { mutableStateOf<MessMemberEntity?>(null) }
     var memberToEdit by remember { mutableStateOf<MessMemberEntity?>(null) }
 
+    // Search and filter in Bazaar history
+    var bazaarSearchQuery by remember { mutableStateOf("") }
+    var selectedMemberFilterId by remember { mutableStateOf<Long?>(null) }
+
     val currency = messSettings?.currency ?: "৳"
-    val monthYearText = messSettings?.monthYear ?: "আগস্ট ২০২৬"
+    val monthYearText = messSettings?.monthYear ?: "চলতি মাস"
+
+    // Function to share mess summary report via WhatsApp / SMS
+    fun shareMessReport() {
+        val reportBuilder = StringBuilder()
+        reportBuilder.append("📋 *প্রবাসী রুম ও মেস বাজার হিসাব বিবরণী*\n")
+        reportBuilder.append("📅 মাস: $monthYearText\n")
+        reportBuilder.append("━━━━━━━━━━━━━━━━━━\n")
+        reportBuilder.append("🏠 মোট রুম ভাড়া: $currency${totalRent.toInt()}\n")
+        reportBuilder.append("🛒 মোট বাজার খরচ: $currency${totalBazaar.toInt()}\n")
+        reportBuilder.append("💰 সর্বমোট ব্যয়: $currency${grandTotal.toInt()}\n")
+        reportBuilder.append("👥 মোট সদস্য: $memberCount জন\n")
+        reportBuilder.append("👤 মাথাপিছু মোট: $currency${perPersonTotal.toInt()} (ভাড়া: $currency${perPersonRent.toInt()} + বাজার: $currency${perPersonBazaar.toInt()})\n")
+        reportBuilder.append("━━━━━━━━━━━━━━━━━━\n\n")
+
+        reportBuilder.append("📊 *সদস্যদের হিসাবের অবস্থা:*\n")
+        memberBalances.forEach { b ->
+            val status = if (b.netBalance >= 0.5) "পাবে 🟢 +$currency${b.netBalance.toInt()}"
+            else if (b.netBalance <= -0.5) "দেবে 🔴 -$currency${kotlin.math.abs(b.netBalance).toInt()}"
+            else "সমান ⚪ $currency 0"
+            reportBuilder.append("• ${b.member.name}: $status (বাজার করেছে: $currency${b.totalBazaarPaid.toInt()})\n")
+        }
+
+        if (settlements.isNotEmpty()) {
+            reportBuilder.append("\n🤝 *কে কাকে টাকা দেবে (নিষ্পত্তি):*\n")
+            settlements.forEach { s ->
+                reportBuilder.append("👉 ${s.fromMember.name} ➡️ ${s.toMember.name}: $currency${s.amount.toInt()}\n")
+            }
+        }
+        reportBuilder.append("\n_প্রবাসী স্মার্ট ডায়েরী অ্যাপ থেকে তৈরি_")
+
+        val sendIntent = Intent().apply {
+            action = Intent.ACTION_SEND
+            putExtra(Intent.EXTRA_TEXT, reportBuilder.toString())
+            type = "text/plain"
+        }
+        context.startActivity(Intent.createChooser(sendIntent, "মেস রিপোর্ট শেয়ার করুন"))
+    }
 
     Scaffold(
         modifier = modifier.testTag("room_mess_screen"),
         floatingActionButton = {
-            FloatingActionButton(
+            ExtendedFloatingActionButton(
                 onClick = { showAddBazaarDialog = true },
                 containerColor = Color(0xFF00B786),
                 contentColor = Color.White,
-                shape = CircleShape,
-                modifier = Modifier
-                    .size(56.dp)
-                    .testTag("fab_add_bazaar")
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Add Bazaar", modifier = Modifier.size(28.dp))
-            }
+                shape = RoundedCornerShape(16.dp),
+                icon = { Icon(Icons.Default.AddShoppingCart, contentDescription = "Add Bazaar", modifier = Modifier.size(22.dp)) },
+                text = { Text("বাজার যোগ", fontWeight = FontWeight.Bold) },
+                modifier = Modifier.testTag("fab_add_bazaar")
+            )
         }
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(Color(0xFF0F172A)) // Deep slate dark background
+                .background(Color(0xFF0B132B))
         ) {
-            // Header Bar
+            // Enhanced Header Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -110,42 +156,103 @@ fun RoomMessScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "রুম ও মেস হিসাব",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            color = Color(0xFF00B786).copy(alpha = 0.2f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "$memberCount জন সদস্য",
+                                color = Color(0xFF00D29E),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     Text(
-                        text = Strings.get("app_name", language),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF00D29E)
-                    )
-                    Text(
-                        text = Strings.get("room_mess", language),
+                        text = "প্রবাসী রুমমেটদের নিখুঁত মিল ও বাজার ক্যালকুলেটর",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF94A3B8)
                     )
                 }
 
-                // Profile Avatar Button
-                IconButton(
-                    onClick = onNavigateToProfile,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF1E293B))
-                        .border(1.5.dp, Color(0xFF00D29E), CircleShape)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Person,
-                        contentDescription = "Profile",
-                        tint = Color(0xFF00D29E)
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Excel CSV Export Button
+                    IconButton(
+                        onClick = {
+                            ReportExportService.exportMessBazaarToCsv(
+                                context = context,
+                                members = members,
+                                bazaarList = bazaarList,
+                                rent = totalRent,
+                                currency = currency
+                            )
+                        },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1E293B))
+                            .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.6f), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Description,
+                            contentDescription = "Export Excel CSV",
+                            tint = Color(0xFF38BDF8),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    // WhatsApp / Report Share Button
+                    IconButton(
+                        onClick = { shareMessReport() },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1E293B))
+                            .border(1.dp, Color(0xFF00D29E).copy(alpha = 0.5f), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Share Report",
+                            tint = Color(0xFF00D29E),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    // Profile Avatar Button
+                    IconButton(
+                        onClick = onNavigateToProfile,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1E293B))
+                            .border(1.dp, Color(0xFF00D29E), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = "Profile",
+                            tint = Color(0xFF00D29E),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Top Green Hero Card
+                // Top Master Cockpit Hero Card
                 item {
                     MessSummaryHeroCard(
                         monthYear = monthYearText,
@@ -153,13 +260,17 @@ fun RoomMessScreen(
                         totalBazaar = totalBazaar,
                         totalRent = totalRent,
                         perPersonTotal = perPersonTotal,
+                        perPersonBazaar = perPersonBazaar,
+                        perPersonRent = perPersonRent,
                         transactionCount = bazaarList.size,
                         currency = currency,
-                        onChangeRentClick = { showRentDialog = true }
+                        onChangeRentClick = { showRentDialog = true },
+                        onAddBazaarClick = { showAddBazaarDialog = true },
+                        onShareClick = { shareMessReport() }
                     )
                 }
 
-                // 3-Tab Segment Selector
+                // 4-Tab Segment Selector
                 item {
                     Row(
                         modifier = Modifier
@@ -170,9 +281,10 @@ fun RoomMessScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         val tabs = listOf(
-                            Strings.get("member_list", language),
-                            Strings.get("settlement", language),
-                            Strings.get("manage_members", language)
+                            "সদস্য হিসাব",
+                            "বাজার হিস্ট্রি",
+                            "নিষ্পত্তি",
+                            "সদস্য খাতা"
                         )
 
                         tabs.forEachIndexed { index, tabTitle ->
@@ -188,7 +300,7 @@ fun RoomMessScreen(
                             ) {
                                 Text(
                                     text = tabTitle,
-                                    fontSize = 13.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isSelected) Color.White else Color(0xFF94A3B8),
                                     textAlign = TextAlign.Center
@@ -201,27 +313,45 @@ fun RoomMessScreen(
                 // Content Based on Selected Tab
                 when (selectedTab) {
                     0 -> {
-                        // TAB 1: সদস্যের তালিকা (Member List)
+                        // TAB 1: সদস্য হিসাব (Member Balance Report)
                         item {
-                            // Balance Report Header Banner
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2433))
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
                             ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    Text(
-                                        text = Strings.get("balance_report", language),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = "মাথাপিছু বাজার: $currency${perPersonBazaar.toInt()} + ভাড়া $currency${perPersonRent.toInt()} = মোট $currency${perPersonTotal.toInt()}",
-                                        fontSize = 13.sp,
-                                        color = Color(0xFF94A3B8)
-                                    )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "মাথাপিছু খরচের সমীকরণ",
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White
+                                            )
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "ভাড়া: $currency${perPersonRent.toInt()} + বাজার: $currency${perPersonBazaar.toInt()} = মোট $currency${perPersonTotal.toInt()}",
+                                            fontSize = 12.sp,
+                                            color = Color(0xFF00D29E),
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { showAddMemberDialog = true },
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF00B786).copy(alpha = 0.2f))
+                                    ) {
+                                        Icon(Icons.Default.PersonAdd, contentDescription = "Add Member", tint = Color(0xFF00D29E), modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                         }
@@ -235,10 +365,11 @@ fun RoomMessScreen(
                                 )
                             }
                         } else {
-                            items(memberBalances, key = { it.member.id }) { item ->
+                            items(memberBalances, key = { "balance_${it.member.id}" }) { item ->
                                 MemberBalanceCard(
                                     balance = item,
                                     currency = currency,
+                                    perPersonTotal = perPersonTotal,
                                     onAddBazaarClick = {
                                         selectedMemberForBazaar = item.member
                                         showAddBazaarDialog = true
@@ -249,15 +380,140 @@ fun RoomMessScreen(
                     }
 
                     1 -> {
-                        // TAB 2: হিসাব নিকাশ (Settlement / কে কাকে কতো দেবে)
+                        // TAB 2: বাজার হিস্ট্রি ও ফিল্টার (Bazaar History & Logs)
                         item {
-                            Text(
-                                text = Strings.get("who_owes_whom", language),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                // Search bar
+                                OutlinedTextField(
+                                    value = bazaarSearchQuery,
+                                    onValueChange = { bazaarSearchQuery = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    placeholder = { Text("বাজারের বিবরণ বা সদস্য খুঁজুন...", fontSize = 13.sp, color = Color(0xFF64748B)) },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFF64748B)) },
+                                    trailingIcon = {
+                                        if (bazaarSearchQuery.isNotEmpty()) {
+                                            IconButton(onClick = { bazaarSearchQuery = "" }) {
+                                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = Color(0xFF94A3B8))
+                                            }
+                                        }
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = Color(0xFF1E2433),
+                                        unfocusedContainerColor = Color(0xFF1E2433),
+                                        focusedBorderColor = Color(0xFF00B786),
+                                        unfocusedBorderColor = Color(0xFF2A3548)
+                                    )
+                                )
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                // Member Filter Chips
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = selectedMemberFilterId == null,
+                                        onClick = { selectedMemberFilterId = null },
+                                        label = { Text("সকল (${bazaarList.size})", fontSize = 12.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = Color(0xFF00B786),
+                                            selectedLabelColor = Color.White
+                                        )
+                                    )
+                                    members.forEach { member ->
+                                        val count = bazaarList.count { it.memberId == member.id }
+                                        FilterChip(
+                                            selected = selectedMemberFilterId == member.id,
+                                            onClick = {
+                                                selectedMemberFilterId = if (selectedMemberFilterId == member.id) null else member.id
+                                            },
+                                            label = { Text("${member.name} ($count)", fontSize = 12.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = Color(0xFF00B786),
+                                                selectedLabelColor = Color.White
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        val filteredBazaar = bazaarList.filter { bazaar ->
+                            val matchSearch = bazaarSearchQuery.isBlank() ||
+                                    bazaar.memberName.contains(bazaarSearchQuery, ignoreCase = true) ||
+                                    bazaar.note.contains(bazaarSearchQuery, ignoreCase = true) ||
+                                    bazaar.date.contains(bazaarSearchQuery, ignoreCase = true)
+                            val matchMember = selectedMemberFilterId == null || bazaar.memberId == selectedMemberFilterId
+                            matchSearch && matchMember
+                        }
+
+                        if (filteredBazaar.isEmpty()) {
+                            item {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(32.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Icon(Icons.Default.ReceiptLong, contentDescription = null, tint = Color(0xFF64748B), modifier = Modifier.size(44.dp))
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Text(text = "কোনো বাজার এন্ট্রি পাওয়া যায়নি", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(text = "নতুন বাজার খরচ যোগ করতে নিচে বোতামে চাপুন", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        Button(
+                                            onClick = { showAddBazaarDialog = true },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B786)),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("+ বাজার যোগ করুন")
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            items(filteredBazaar, key = { "bazaar_${it.id}" }) { bazaar ->
+                                BazaarItemCard(
+                                    bazaar = bazaar,
+                                    currency = currency,
+                                    onDelete = { viewModel.deleteMessBazaar(bazaar.id) }
+                                )
+                            }
+                        }
+                    }
+
+                    2 -> {
+                        // TAB 3: হিসাব নিকাশ / নিষ্পত্তি (Settlement)
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "কে কাকে কতো টাকা পরিশোধ করবে?",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                )
+                                Text(
+                                    text = "${settlements.size}টি লেনদেন",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFFF59E0B),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
 
                         if (settlements.isEmpty()) {
@@ -265,7 +521,7 @@ fun RoomMessScreen(
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(16.dp),
-                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2433))
+                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
                                 ) {
                                     Column(
                                         modifier = Modifier
@@ -277,7 +533,7 @@ fun RoomMessScreen(
                                             Icons.Default.CheckCircle,
                                             contentDescription = null,
                                             tint = Color(0xFF00B786),
-                                            modifier = Modifier.size(48.dp)
+                                            modifier = Modifier.size(52.dp)
                                         )
                                         Spacer(modifier = Modifier.height(12.dp))
                                         Text(
@@ -288,22 +544,23 @@ fun RoomMessScreen(
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
-                                            text = "কারো কোনো পাওনা বা দেনা বাকি নেই।",
+                                            text = "কারো কোনো পাওনা বা দেনা বাকি নেই। সবার হিসাব মিলে গেছে!",
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = Color(0xFF94A3B8)
+                                            color = Color(0xFF94A3B8),
+                                            textAlign = TextAlign.Center
                                         )
                                     }
                                 }
                             }
                         } else {
-                            items(settlements) { settlement ->
+                            items(settlements, key = { "settlement_${it.fromMember.id}_${it.toMember.id}" }) { settlement ->
                                 SettlementCard(settlement = settlement, currency = currency)
                             }
                         }
                     }
 
-                    2 -> {
-                        // TAB 3: সদস্য পরিচালনা (Manage Members)
+                    3 -> {
+                        // TAB 4: সদস্য পরিচালনা (Manage Members)
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -311,7 +568,7 @@ fun RoomMessScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "রুম সদস্যবৃন্দ (${members.size} জন)",
+                                    text = "মেস সদস্য খাতা (${members.size} জন)",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
@@ -330,39 +587,18 @@ fun RoomMessScreen(
                             }
                         }
 
-                        items(members, key = { it.id }) { member ->
+                        items(members, key = { "member_${it.id}" }) { member ->
                             ManageMemberCard(
                                 member = member,
                                 onEdit = { memberToEdit = member },
                                 onDelete = { viewModel.deleteMessMember(member.id) }
                             )
                         }
-
-                        // Recent Bazaar Transactions Log in Manage tab
-                        if (bazaarList.isNotEmpty()) {
-                            item {
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Text(
-                                    text = "সাম্প্রতিক বাজার তালিকা (${bazaarList.size}টি)",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                            }
-
-                            items(bazaarList, key = { it.id }) { bazaar ->
-                                BazaarItemCard(
-                                    bazaar = bazaar,
-                                    currency = currency,
-                                    onDelete = { viewModel.deleteMessBazaar(bazaar.id) }
-                                )
-                            }
-                        }
                     }
                 }
 
                 item {
-                    Spacer(modifier = Modifier.height(60.dp))
+                    Spacer(modifier = Modifier.height(70.dp))
                 }
             }
         }
@@ -436,68 +672,169 @@ fun MessSummaryHeroCard(
     totalBazaar: Double,
     totalRent: Double,
     perPersonTotal: Double,
+    perPersonBazaar: Double,
+    perPersonRent: Double,
     transactionCount: Int,
     currency: String,
-    onChangeRentClick: () -> Unit
+    onChangeRentClick: () -> Unit,
+    onAddBazaarClick: () -> Unit,
+    onShareClick: () -> Unit
 ) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp)),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF00B786)) // Emerald green from screenshot
+            .clip(RoundedCornerShape(22.dp)),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp)
-        ) {
-            // Month Header
-            Text(
-                text = "$monthYear — সব মিলিয়ে",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color.White.copy(alpha = 0.9f)
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // Grand Total
-            Text(
-                text = "$currency${grandTotal.toInt()}",
-                fontSize = 36.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // 4 Column Metric Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                MetricItem(icon = "🛒", label = "বাজার", value = "$currency${totalBazaar.toInt()}")
-                MetricItem(icon = "🏠", label = "ভাড়া", value = "$currency${totalRent.toInt()}")
-                MetricItem(icon = "👤", label = "মাথাপিছু মোট", value = "$currency${perPersonTotal.toInt()}")
-                MetricItem(icon = "📋", label = "লেনদেন", value = "${transactionCount}টি")
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            // Change Rent Button
-            Button(
-                onClick = onChangeRentClick,
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.25f)),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(vertical = 10.dp)
-            ) {
-                Text(
-                    text = "🏠 ভাড়া পরিবর্তন করুন ($currency${totalRent.toInt()})",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF00B786),
+                            Color(0xFF059669),
+                            Color(0xFF047857)
+                        )
+                    )
                 )
+                .padding(18.dp)
+        ) {
+            Column {
+                // Header: Month & Share Action
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Text(
+                            text = "📅 $monthYear এর সার্বিক হিসাব",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        IconButton(
+                            onClick = onShareClick,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.2f))
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = "Share", tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Grand Total
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Column {
+                        Text(
+                            text = "সর্বমোট মেস খরচ (Grand Total)",
+                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "$currency${grandTotal.toInt()}",
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            letterSpacing = (-0.5).sp
+                        )
+                    }
+
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "মাথাপিছু মোট",
+                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontWeight = FontWeight.Medium
+                        )
+                        Surface(
+                            color = Color.White.copy(alpha = 0.25f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = "$currency${perPersonTotal.toInt()}",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(color = Color.White.copy(alpha = 0.2f))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // 4 Column Metric Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    MetricItem(icon = "🛒", label = "মোট বাজার", value = "$currency${totalBazaar.toInt()}")
+                    MetricItem(icon = "🏠", label = "রুম ভাড়া", value = "$currency${totalRent.toInt()}")
+                    MetricItem(icon = "🥣", label = "মাথাপিছু বাজার", value = "$currency${perPersonBazaar.toInt()}")
+                    MetricItem(icon = "🧾", label = "লেনদেন", value = "${transactionCount}টি")
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Action Buttons Row: Change Rent & Add Bazaar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onChangeRentClick,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.25f)),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "ভাড়া ($currency${totalRent.toInt()})",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    Button(
+                        onClick = onAddBazaarClick,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF047857))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "বাজার যোগ",
+                            color = Color(0xFF047857),
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
             }
         }
     }
@@ -507,14 +844,14 @@ fun MessSummaryHeroCard(
 fun MetricItem(icon: String, label: String, value: String) {
     Column(horizontalAlignment = Alignment.Start) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(text = icon, fontSize = 12.sp)
-            Spacer(modifier = Modifier.width(4.dp))
+            Text(text = icon, fontSize = 11.sp)
+            Spacer(modifier = Modifier.width(3.dp))
             Text(text = label, fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f))
         }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = value,
-            fontSize = 14.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             color = Color.White
         )
@@ -525,6 +862,7 @@ fun MetricItem(icon: String, label: String, value: String) {
 fun MemberBalanceCard(
     balance: MemberBalance,
     currency: String,
+    perPersonTotal: Double,
     onAddBazaarClick: () -> Unit
 ) {
     val member = balance.member
@@ -538,111 +876,135 @@ fun MemberBalanceCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2433))
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF162032)),
+        border = CardDefaults.outlinedCardBorder().copy(
+            brush = Brush.horizontalGradient(
+                listOf(
+                    if (isPositive) Color(0xFF00D29E).copy(alpha = 0.4f) else if (isNegative) Color(0xFFFF5252).copy(alpha = 0.4f) else Color(0xFF2A3548),
+                    Color(0xFF1E293B)
+                )
+            )
+        )
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Avatar Circle
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(color.copy(alpha = 0.25f))
-                        .border(1.5.dp, color, CircleShape),
-                    contentAlignment = Alignment.Center
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text(
-                        text = initialLetter,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = color
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column {
-                    Text(
-                        text = member.name,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "${balance.bazaarCount}টি বাজার • মোট $currency${balance.totalBazaarPaid.toInt()} + ভাড়া $currency${balance.perPersonRentShare.toInt()}",
-                        fontSize = 12.sp,
-                        color = Color(0xFF94A3B8)
-                    )
-                }
-            }
-
-            // Net Balance Status Badge
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(horizontalAlignment = Alignment.End) {
-                    val balanceTextColor = when {
-                        isPositive -> Color(0xFF00D29E)
-                        isNegative -> Color(0xFFFF5252)
-                        else -> Color(0xFF94A3B8)
-                    }
-                    val balancePrefix = if (isPositive) "+" else if (isNegative) "-" else ""
-
-                    Text(
-                        text = "$balancePrefix$currency$netAmountInt",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = balanceTextColor
-                    )
-
-                    Spacer(modifier = Modifier.height(3.dp))
-
-                    val (badgeText, badgeColor) = when {
-                        isPositive -> "পাবে" to Color(0xFF00D29E)
-                        isNegative -> "দেবে" to Color(0xFFFF5252)
-                        else -> "সমান" to Color(0xFF94A3B8)
-                    }
-
+                    // Avatar Circle
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(badgeColor.copy(alpha = 0.15f))
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(color.copy(alpha = 0.25f))
+                            .border(1.5.dp, color, CircleShape),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = badgeText,
-                            fontSize = 11.sp,
+                            text = initialLetter,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
-                            color = badgeColor
+                            color = color
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column {
+                        Text(
+                            text = member.name,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "${balance.bazaarCount}টি বাজার • জমা $currency${balance.totalBazaarPaid.toInt()}",
+                            fontSize = 12.sp,
+                            color = Color(0xFF94A3B8)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                // Net Balance Status Badge
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        val balanceTextColor = when {
+                            isPositive -> Color(0xFF00D29E)
+                            isNegative -> Color(0xFFFF5252)
+                            else -> Color(0xFF94A3B8)
+                        }
+                        val balancePrefix = if (isPositive) "+" else if (isNegative) "-" else ""
 
-                // Quick Add Bazaar for this member
-                IconButton(
-                    onClick = onAddBazaarClick,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF00B786).copy(alpha = 0.2f))
-                ) {
-                    Icon(
-                        Icons.Default.Add,
-                        contentDescription = "Add for member",
-                        tint = Color(0xFF00B786),
-                        modifier = Modifier.size(18.dp)
-                    )
+                        Text(
+                            text = "$balancePrefix$currency$netAmountInt",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = balanceTextColor
+                        )
+
+                        Spacer(modifier = Modifier.height(3.dp))
+
+                        val (badgeText, badgeColor) = when {
+                            isPositive -> "পাবে" to Color(0xFF00D29E)
+                            isNegative -> "দেবে" to Color(0xFFFF5252)
+                            else -> "সমান" to Color(0xFF94A3B8)
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(badgeColor.copy(alpha = 0.15f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = badgeText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = badgeColor
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    // Quick Add Bazaar for this member
+                    IconButton(
+                        onClick = onAddBazaarClick,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF00B786).copy(alpha = 0.2f))
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = "Add for member",
+                            tint = Color(0xFF00B786),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = Color(0xFF2A3548).copy(alpha = 0.6f))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Breakdown Line: Due share vs Paid
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "প্রদেয় ভাগ: $currency${perPersonTotal.toInt()} (ভাড়া $currency${balance.perPersonRentShare.toInt()} + বাজার $currency${balance.perPersonBazaarShare.toInt()})",
+                    fontSize = 11.sp,
+                    color = Color(0xFF94A3B8)
+                )
             }
         }
     }
@@ -656,85 +1018,121 @@ fun SettlementCard(settlement: SettlementTransfer, currency: String) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2433)),
-        border = CardDefaults.outlinedCardBorder().copy(brush = Brush.horizontalGradient(listOf(Color(0xFF2A3548), Color(0xFF1E293B))))
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF162032)),
+        border = CardDefaults.outlinedCardBorder().copy(
+            brush = Brush.horizontalGradient(
+                listOf(
+                    Color(0xFFF59E0B).copy(alpha = 0.3f),
+                    Color(0xFF1E293B)
+                )
+            )
+        )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(16.dp)
         ) {
-            // Header Row: Avatar -> Text -> Avatar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Debtor Avatar
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(fromColor.copy(alpha = 0.25f))
-                        .border(1.5.dp, fromColor, CircleShape),
-                    contentAlignment = Alignment.Center
+                // Debtor (Who pays)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(fromColor.copy(alpha = 0.25f))
+                            .border(1.5.dp, fromColor, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = settlement.fromMember.name.firstOrNull()?.toString() ?: "",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = fromColor
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = settlement.fromMember.name,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "টাকা দেবে",
+                            fontSize = 11.sp,
+                            color = Color(0xFFFF5252)
+                        )
+                    }
+                }
+
+                // Arrow with Amount Badge
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 8.dp)
                 ) {
                     Text(
-                        text = settlement.fromMember.name.firstOrNull()?.toString() ?: "",
+                        text = "$currency${settlement.amount.toInt()}",
                         fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = fromColor
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFFF59E0B)
+                    )
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = null,
+                        tint = Color(0xFFF59E0B),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Text(
-                    text = "${settlement.fromMember.name} দেবে ${settlement.toMember.name}-কে",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                // Creditor Avatar
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(toColor.copy(alpha = 0.25f))
-                        .border(1.5.dp, toColor, CircleShape),
-                    contentAlignment = Alignment.Center
+                // Creditor (Who receives)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text(
-                        text = settlement.toMember.name.firstOrNull()?.toString() ?: "",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = toColor
-                    )
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = settlement.toMember.name,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "টাকা পাবে",
+                            fontSize = 11.sp,
+                            color = Color(0xFF00D29E)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(toColor.copy(alpha = 0.25f))
+                            .border(1.5.dp, toColor, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = settlement.toMember.name.firstOrNull()?.toString() ?: "",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = toColor
+                        )
+                    }
                 }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Highlighted Amount Card
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF131B2E))
-                    .border(1.dp, Color(0xFFD97706).copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                    .padding(vertical = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "$currency${settlement.amount.toInt()}",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color(0xFFF59E0B) // Golden Amber
-                )
             }
         }
     }
@@ -751,7 +1149,8 @@ fun ManageMemberCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2433))
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF162032)),
+        border = CardDefaults.outlinedCardBorder().copy(brush = Brush.horizontalGradient(listOf(Color(0xFF2A3548), Color(0xFF1E293B))))
     ) {
         Row(
             modifier = Modifier
@@ -788,7 +1187,7 @@ fun ManageMemberCard(
                     )
                     if (member.phone.isNotEmpty()) {
                         Text(
-                            text = member.phone,
+                            text = "📞 ${member.phone}",
                             fontSize = 12.sp,
                             color = Color(0xFF94A3B8)
                         )
@@ -816,8 +1215,9 @@ fun BazaarItemCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF182030))
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF162032)),
+        border = CardDefaults.outlinedCardBorder().copy(brush = Brush.horizontalGradient(listOf(Color(0xFF2A3548), Color(0xFF1E293B))))
     ) {
         Row(
             modifier = Modifier
@@ -826,35 +1226,52 @@ fun BazaarItemCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = bazaar.memberName,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = bazaar.date,
-                        fontSize = 12.sp,
-                        color = Color(0xFF64748B)
-                    )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF00B786).copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.ShoppingCart, contentDescription = null, tint = Color(0xFF00B786), modifier = Modifier.size(18.dp))
                 }
-                if (bazaar.note.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = bazaar.note,
-                        fontSize = 12.sp,
-                        color = Color(0xFF94A3B8)
-                    )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = bazaar.memberName,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "• ${bazaar.date}",
+                            fontSize = 11.sp,
+                            color = Color(0xFF64748B)
+                        )
+                    }
+                    if (bazaar.note.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = bazaar.note,
+                            fontSize = 12.sp,
+                            color = Color(0xFF94A3B8),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "$currency${bazaar.amount.toInt()}",
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color(0xFF00D29E)
                 )
@@ -872,7 +1289,7 @@ fun EmptyMessState(title: String, subtitle: String, onAddClick: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2433))
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
     ) {
         Column(
             modifier = Modifier
@@ -915,17 +1332,20 @@ fun AddBazaarDialog(
         mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()))
     }
 
+    // Quick presets for bazaar items
+    val quickItemSuggestions = listOf("চাল ও তেল", "মাছ ও মাংস", "সবজি ও তরকারি", "মসলা ও পেঁয়াজ", "ডিম ও দুধ", "গ্যাস সিলিন্ডার")
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(text = "🛒 নতুন বাজার যোগ করুন", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(text = "কে বাজার করেছেন?", fontSize = 13.sp, fontWeight = FontWeight.Medium)
 
-                // Member Choice Chips (All members scrollable)
+                // Member Choice Chips
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -937,7 +1357,11 @@ fun AddBazaarDialog(
                         FilterChip(
                             selected = isSelected,
                             onClick = { selectedMember = member },
-                            label = { Text(member.name, fontSize = 12.sp) }
+                            label = { Text(member.name, fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Color(0xFF00B786),
+                                selectedLabelColor = Color.White
+                            )
                         )
                     }
                 }
@@ -945,7 +1369,7 @@ fun AddBazaarDialog(
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it },
-                    label = { Text("টাকার পরিমাণ ($currency)") },
+                    label = { Text("টাকার পরিমাণ ($currency) *") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
@@ -954,9 +1378,35 @@ fun AddBazaarDialog(
                 OutlinedTextField(
                     value = noteText,
                     onValueChange = { noteText = it },
-                    label = { Text("বাজারের বিবরণ (চাল, মাছ, তরকারি...)") },
+                    label = { Text("বাজারের বিবরণ") },
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                // Quick item presets
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    quickItemSuggestions.forEach { item ->
+                        Surface(
+                            color = Color(0xFF1E293B),
+                            shape = RoundedCornerShape(8.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF00B786).copy(alpha = 0.4f)),
+                            modifier = Modifier.clickable {
+                                noteText = if (noteText.isBlank()) item else "$noteText, $item"
+                            }
+                        ) {
+                            Text(
+                                text = "+ $item",
+                                fontSize = 11.sp,
+                                color = Color(0xFF00D29E),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
 
                 OutlinedTextField(
                     value = dateText,
@@ -1000,7 +1450,7 @@ fun AddMemberDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = "👤 নতুন সদস্য যোগ করুন", fontWeight = FontWeight.Bold) },
+        title = { Text(text = "👤 নতুন রুমমেট যোগ করুন", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -1023,7 +1473,7 @@ fun AddMemberDialog(
                     singleLine = true
                 )
 
-                Text(text = "অ্যাভাটার রঙ নির্বাচন করুন:", fontSize = 12.sp)
+                Text(text = "প্রোফাইল কালার:", fontSize = 12.sp)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1076,7 +1526,7 @@ fun EditMemberDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = "সদস্য এডিট করুন", fontWeight = FontWeight.Bold) },
+        title = { Text(text = "সদস্য তথ্য এডিট করুন", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),

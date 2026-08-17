@@ -243,7 +243,7 @@ fun DocumentVaultScreen(
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 contentPadding = PaddingValues(bottom = 80.dp)
             ) {
-                items(filteredDocuments, key = { it.id }) { doc ->
+                items(filteredDocuments, key = { "doc_${it.id}" }) { doc ->
                     DocumentCard(
                         document = doc,
                         onEdit = {

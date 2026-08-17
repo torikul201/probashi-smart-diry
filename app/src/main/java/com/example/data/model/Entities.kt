@@ -166,6 +166,26 @@ data class MonthlyFinancialData(
     val isHealthy: Boolean get() = income >= expense
 }
 
+@Entity(tableName = "debts")
+data class DebtEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val personName: String,
+    val phone: String = "",
+    val type: String = "LENT", // "LENT" (আমি পাবো / পাওনা) or "BORROWED" (আমি দেবো / দেনা)
+    val amount: Double,
+    val paidAmount: Double = 0.0,
+    val startDate: String, // YYYY-MM-DD
+    val dueDate: String = "", // YYYY-MM-DD
+    val note: String = "",
+    val isSettled: Boolean = false
+) {
+    val remainingAmount: Double
+        get() = (amount - paidAmount).coerceAtLeast(0.0)
+
+    val progressPercent: Float
+        get() = if (amount > 0) ((paidAmount / amount) * 100).toFloat().coerceIn(0f, 100f) else 0f
+}
+
 data class BackupPreviewSummary(
     val exportDate: String,
     val appName: String,
@@ -179,12 +199,13 @@ data class BackupPreviewSummary(
     val workLogCount: Int = 0,
     val noteCount: Int = 0,
     val taskCount: Int = 0,
+    val debtCount: Int = 0,
     val profileName: String = "",
     val totalFinancialVolume: Double = 0.0,
     val isValid: Boolean = true
 ) {
     val totalRecords: Int
-        get() = salaryCount + expenseCount + documentCount + remittanceCount + messBazaarCount + savingsGoalCount + workLogCount + noteCount + taskCount
+        get() = salaryCount + expenseCount + documentCount + remittanceCount + messBazaarCount + savingsGoalCount + workLogCount + noteCount + taskCount + debtCount
 }
 
 

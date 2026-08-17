@@ -76,6 +76,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val tasks: StateFlow<List<TaskEntity>> = repository.tasks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val debts: StateFlow<List<DebtEntity>> = repository.debts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val totalReceivable: StateFlow<Double> = debts.map { list ->
+        list.filter { it.type == "LENT" && !it.isSettled }.sumOf { it.remainingAmount }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
+
+    val totalPayable: StateFlow<Double> = debts.map { list ->
+        list.filter { it.type == "BORROWED" && !it.isSettled }.sumOf { it.remainingAmount }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
+
+    val netDebtBalance: StateFlow<Double> = combine(totalReceivable, totalPayable) { rec, pay ->
+        rec - pay
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
+
+    val overdueDebtsCount: StateFlow<Int> = debts.map { list ->
+        val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        list.count { !it.isSettled && it.dueDate.isNotEmpty() && it.dueDate < todayStr }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val userProfile: StateFlow<UserProfileEntity?> = repository.userProfile
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
@@ -476,6 +495,94 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteTask(id: Long) = viewModelScope.launch {
         repository.deleteTask(id)
+    }
+
+    // Actions: Debts & Loans (ধার-দেনা) CRUD
+    fun addDebt(debt: DebtEntity) = viewModelScope.launch {
+        try {
+            repository.insertDebt(debt)
+            _toastMessage.value = if (debt.type == "LENT") "পাওনা হিসাব সফলভাবে যোগ হয়েছে" else "দেনা হিসাব সফলভাবে যোগ হয়েছে"
+        } catch (e: Exception) {
+            _toastMessage.value = "দুঃখিত, হিসাব যোগ করা যায়নি।"
+        }
+    }
+
+    fun updateDebt(debt: DebtEntity) = viewModelScope.launch {
+        try {
+            repository.updateDebt(debt)
+            _toastMessage.value = "হিসাব আপডেট করা হয়েছে"
+        } catch (e: Exception) {
+            _toastMessage.value = "দুঃখিত, আপডেট করা যায়নি।"
+        }
+    }
+
+    fun deleteDebt(id: Long) = viewModelScope.launch {
+        repository.deleteDebt(id)
+        _toastMessage.value = "হিসাব মুছে ফেলা হয়েছে"
+    }
+
+    fun addDebtPayment(debtId: Long, paymentAmount: Double) = viewModelScope.launch {
+        val debt = debts.value.find { it.id == debtId }
+        if (debt != null) {
+            val newPaid = debt.paidAmount + paymentAmount
+            val isNowSettled = newPaid >= debt.amount
+            val updated = debt.copy(
+                paidAmount = newPaid,
+                isSettled = isNowSettled
+            )
+            repository.updateDebt(updated)
+            if (isNowSettled) {
+                _toastMessage.value = "🎉 সম্পূর্ণ পরিশোধ সম্পন্ন হয়েছে!"
+            } else {
+                _toastMessage.value = "পরিশোধের তথ্য জমা হয়েছে। অবশিষ্ট: ৳${String.format(Locale.US, "%.0f", updated.remainingAmount)}"
+            }
+        }
+    }
+
+    fun toggleDebtSettled(debt: DebtEntity) = viewModelScope.launch {
+        val newSettledState = !debt.isSettled
+        val updated = debt.copy(
+            isSettled = newSettledState,
+            paidAmount = if (newSettledState) debt.amount else debt.paidAmount
+        )
+        repository.updateDebt(updated)
+        _toastMessage.value = if (newSettledState) "পরিশোধ সম্পন্ন হিসেবে মার্ক করা হয়েছে" else "বাকি হিসেবে চিহ্নিত করা হয়েছে"
+    }
+
+    fun sendDebtReminder(context: Context, debt: DebtEntity, appLanguage: String = "bn") {
+        try {
+            val message = if (appLanguage == "en") {
+                "Hello ${debt.personName}, this is a gentle reminder regarding the remaining balance of ${String.format(Locale.US, "%.0f", debt.remainingAmount)} ৳ from our previous transaction.${if (debt.dueDate.isNotEmpty()) " Agreed repayment date: ${debt.dueDate}." else ""} Thank you!"
+            } else {
+                "আসসালামু আলাইকুম ${debt.personName} ভাই, আশা করি ভালো আছেন। আমাদের পূর্বের লেনদেনের অবশিষ্ট বাকি ৳${String.format(Locale.US, "%.0f", debt.remainingAmount)} টাকা পরিশোধের একটি বিনীত তাগিদ পাঠাচ্ছি।${if (debt.dueDate.isNotEmpty()) " সম্ভাব্য তারিখ ছিল: ${debt.dueDate}।" else ""} সুযোগমতো জানালে উপকৃত হব। ধন্যবাদ।"
+            }
+
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, message)
+            }
+            val chooser = Intent.createChooser(sendIntent, "রিমাইন্ডার বার্তা পাঠান")
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(chooser)
+        } catch (e: Exception) {
+            _toastMessage.value = "বার্তা পাঠানো যায়নি।"
+        }
+    }
+
+    fun callPerson(context: Context, phone: String) {
+        if (phone.isBlank()) {
+            _toastMessage.value = "ফোন নম্বর পাওয়া যায়নি।"
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_DIAL).apply {
+                data = Uri.parse("tel:$phone")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            _toastMessage.value = "কল ডায়াল করা সম্ভব হয়নি।"
+        }
     }
 
     // Actions: Profile & Settings

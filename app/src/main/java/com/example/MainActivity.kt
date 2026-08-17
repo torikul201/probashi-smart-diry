@@ -52,6 +52,7 @@ enum class Screen(val titleKey: String, val icon: ImageVector) {
     REPORTS("reports", Icons.Default.BarChart),
     NOTES("notes", Icons.AutoMirrored.Filled.Notes),
     TODO("todo", Icons.Default.Checklist),
+    DEBT_LOAN("debt_loan", Icons.Default.Handshake),
     PROFILE("profile", Icons.Default.Person),
     SETTINGS("settings", Icons.Default.Settings),
     BACKUP_RESTORE("backup_restore", Icons.Default.CloudSync)
@@ -256,6 +257,8 @@ fun ProbashiSmartDiaryApp(
                         onNavigateToSavings = { currentScreen = Screen.SAVINGS },
                         onNavigateToNotes = { currentScreen = Screen.NOTES },
                         onNavigateToTodo = { currentScreen = Screen.TODO },
+                        onNavigateToDebt = { currentScreen = Screen.DEBT_LOAN },
+                        onNavigateToReports = { currentScreen = Screen.REPORTS },
                         onNavigateToProfile = { currentScreen = Screen.PROFILE },
                         onNavigateToSettings = { currentScreen = Screen.SETTINGS },
                         onOpenAddExpenseDialog = {
@@ -349,6 +352,10 @@ fun ProbashiSmartDiaryApp(
                     }
 
                     Screen.TODO -> TodoScreen(
+                        viewModel = viewModel
+                    )
+
+                    Screen.DEBT_LOAN -> DebtLoanScreen(
                         viewModel = viewModel
                     )
 

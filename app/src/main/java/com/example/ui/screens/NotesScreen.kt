@@ -213,7 +213,7 @@ fun NotesScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     contentPadding = PaddingValues(bottom = 88.dp)
                 ) {
-                    items(filteredNotes, key = { it.id }) { note ->
+                    items(filteredNotes, key = { "note_${it.id}" }) { note ->
                         NoteCard(
                             note = note,
                             onCardClick = { viewingNote = note },

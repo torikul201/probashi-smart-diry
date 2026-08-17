@@ -20,6 +20,7 @@ class ProbashiRepository(private val db: ProbashiDatabase) {
     val savingsGoals: Flow<List<SavingsGoalEntity>> = db.savingsDao().getAllSavingsGoals()
     val notes: Flow<List<NoteEntity>> = db.noteDao().getAllNotes()
     val tasks: Flow<List<TaskEntity>> = db.taskDao().getAllTasks()
+    val debts: Flow<List<DebtEntity>> = db.debtDao().getAllDebts()
     val userProfile: Flow<UserProfileEntity?> = db.userProfileDao().getUserProfile()
     val appSettings: Flow<AppSettingsEntity?> = db.appSettingsDao().getSettings()
     val messMembers: Flow<List<MessMemberEntity>> = db.messMemberDao().getAllMembers()
@@ -78,6 +79,7 @@ class ProbashiRepository(private val db: ProbashiDatabase) {
         db.savingsDao().deleteAll()
         db.noteDao().deleteAll()
         db.taskDao().deleteAll()
+        db.debtDao().deleteAll()
         db.userProfileDao().deleteAll()
         db.appSettingsDao().deleteAll()
         db.messMemberDao().deleteAll()
@@ -122,6 +124,10 @@ class ProbashiRepository(private val db: ProbashiDatabase) {
     suspend fun insertTask(task: TaskEntity) = db.taskDao().insertTask(task)
     suspend fun updateTask(task: TaskEntity) = db.taskDao().updateTask(task)
     suspend fun deleteTask(id: Long) = db.taskDao().deleteTaskById(id)
+
+    suspend fun insertDebt(debt: DebtEntity) = db.debtDao().insertDebt(debt)
+    suspend fun updateDebt(debt: DebtEntity) = db.debtDao().updateDebt(debt)
+    suspend fun deleteDebt(id: Long) = db.debtDao().deleteDebtById(id)
 
     suspend fun saveProfile(profile: UserProfileEntity) = db.userProfileDao().insertOrUpdateProfile(profile)
     suspend fun saveSettings(settings: AppSettingsEntity) = db.appSettingsDao().insertOrUpdateSettings(settings)
@@ -288,6 +294,24 @@ class ProbashiRepository(private val db: ProbashiDatabase) {
             taskArray.put(obj)
         }
         root.put("tasks", taskArray)
+
+        // Debts & Loans
+        val debtsList = db.debtDao().getAllDebts().first()
+        val debtArray = JSONArray()
+        debtsList.forEach { d ->
+            val obj = JSONObject()
+            obj.put("personName", d.personName)
+            obj.put("phone", d.phone)
+            obj.put("type", d.type)
+            obj.put("amount", d.amount)
+            obj.put("paidAmount", d.paidAmount)
+            obj.put("startDate", d.startDate)
+            obj.put("dueDate", d.dueDate)
+            obj.put("note", d.note)
+            obj.put("isSettled", d.isSettled)
+            debtArray.put(obj)
+        }
+        root.put("debts", debtArray)
 
         // Mess Members
         val membersList = db.messMemberDao().getAllMembers().first()
@@ -510,6 +534,27 @@ class ProbashiRepository(private val db: ProbashiDatabase) {
                 }
             }
 
+            // Restore Debts & Loans
+            if (root.has("debts")) {
+                val arr = root.getJSONArray("debts")
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    db.debtDao().insertDebt(
+                        DebtEntity(
+                            personName = o.getString("personName"),
+                            phone = o.optString("phone", ""),
+                            type = o.optString("type", "LENT"),
+                            amount = o.getDouble("amount"),
+                            paidAmount = o.optDouble("paidAmount", 0.0),
+                            startDate = o.getString("startDate"),
+                            dueDate = o.optString("dueDate", ""),
+                            note = o.optString("note", ""),
+                            isSettled = o.optBoolean("isSettled", false)
+                        )
+                    )
+                }
+            }
+
             // Restore Mess Members
             if (root.has("messMembers")) {
                 val arr = root.getJSONArray("messMembers")
@@ -579,6 +624,7 @@ class ProbashiRepository(private val db: ProbashiDatabase) {
             val savArr = root.optJSONArray("savingsGoals")
             val noteArr = root.optJSONArray("notes")
             val taskArr = root.optJSONArray("tasks")
+            val debtArr = root.optJSONArray("debts")
             val memArr = root.optJSONArray("messMembers")
             val bazArr = root.optJSONArray("messBazaar")
 
@@ -620,6 +666,7 @@ class ProbashiRepository(private val db: ProbashiDatabase) {
                 workLogCount = workArr?.length() ?: 0,
                 noteCount = noteArr?.length() ?: 0,
                 taskCount = taskArr?.length() ?: 0,
+                debtCount = debtArr?.length() ?: 0,
                 profileName = pName,
                 totalFinancialVolume = totalFinance,
                 isValid = true
